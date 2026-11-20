@@ -23,7 +23,7 @@ const sb = new Supa(SB_URL, SB_KEY);
   window.addEventListener('resize', setH); setH();
   window.addEventListener('scroll', () => document.body.classList.toggle('scrolled', window.scrollY > 6), { passive: true });
 })();
-const S = { photos: {}, sigs: {}, project: { project_location: '' }, editor: false, loaded: false, live: false, pending: {} };
+const S = { photos: {}, sigs: {}, project: { project_location: '' }, editor: false, loaded: false, live: false, pending: {}, unitTab: 'all' };
 const $ = (s, r = document) => r.querySelector(s);
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const pkey = (f, u, k) => f + '|' + u + '|' + k;
@@ -256,8 +256,16 @@ const CHK = '<svg width="12" height="12" viewBox="0 0 12 12"><path d="M2.2 6.3l2
 
 function renderUnit(f, u) {
   const items = itemsFor(f, u), st = unitStats(f, u);
-  let h = '<div class="srow"><a class="bk" href="#/f/' + f + '">' + BACK + 'Floor ' + f + '</a><span class="' + (st.done === st.total ? 'okc' : '') + '">' + st.done + ' of ' + st.total + ' photos' + (st.done === st.total ? ' ✓' : '') + '</span></div>';
+  // tabs: All / Missing / Done (a box waiting to upload counts as done)
+  const has = it => { const k = pkey(f, u, it.key); return !!(S.photos[k] || S.pending[k]); };
+  const nDone = items.filter(has).length, nMiss = items.length - nDone, tab = S.unitTab;
+  const show = it => tab === 'all' || (tab === 'miss' ? !has(it) : has(it));
+  const tabBtn = (t, label, n) => '<button class="utab' + (tab === t ? ' on' : '') + '" data-t="' + t + '">' + label + ' ' + n + '</button>';
+  let h = '<div class="stick"><div class="srow"><a class="bk" href="#/f/' + f + '">' + BACK + 'Floor ' + f + '</a><span class="' + (st.done === st.total ? 'okc' : '') + '">' + st.done + ' of ' + st.total + ' photos' + (st.done === st.total ? ' ✓' : '') + '</span></div>' +
+    '<div class="utabs">' + tabBtn('all', 'All', items.length) + tabBtn('miss', 'Missing', nMiss) + tabBtn('done', 'Done', nDone) + '</div></div>';
+  if (!items.some(show)) h += '<div class="tabempty">' + (tab === 'miss' ? 'Nothing missing. Every box has a photo ✓' : 'No photos yet.') + '</div>';
   h += '<div class="grid">' + items.map((it, i) => {
+    if (!show(it)) return '';
     const k = pkey(f, u, it.key), row = S.photos[k], pend = S.pending[k];
     let inner;
     if (pend) inner = '<img src="' + pend.url + '" alt=""><span class="badge wait">' + (pend.state === 'queued' ? 'Waiting for signal' : 'Uploading…') + '</span>';
@@ -269,6 +277,12 @@ function renderUnit(f, u) {
     '<button class="btn alt" id="exp">Export Unit ' + u + ' PDF</button></div>';
   $('#view').innerHTML = h;
   document.querySelectorAll('.tl').forEach(el => el.onclick = () => tileTap(f, u, items[+el.dataset.i]));
+  document.querySelectorAll('.utab').forEach(b => b.onclick = () => {
+    if (S.unitTab === b.dataset.t) return;
+    S.unitTab = b.dataset.t;
+    renderUnit(f, u);
+    window.scrollTo(0, 0);                             // start the new list from the top
+  });
   $('#goSign').onclick = async () => {
     const left = st.total - st.done;
     if (S.editor && left > 0) {

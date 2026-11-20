@@ -60,6 +60,13 @@ a.uc.na.ed .nat{color:var(--navy);font-weight:600}
 @keyframes shake{0%,100%{transform:none}15%{transform:translateX(-6px)}30%{transform:translateX(5px)}45%{transform:translateX(-4px)}60%{transform:translateX(3px)}75%{transform:translateX(-2px)}}
 .srow{position:sticky;top:var(--hh,0px);z-index:4;display:flex;justify-content:space-between;align-items:center;gap:10px;margin:0 -18px 12px;padding:10px 18px;background:#fff;border-bottom:1px solid #e6e9ec;font:13.5px var(--sans);color:var(--gray)}
 body.scrolled .srow{box-shadow:0 10px 12px -12px rgba(20,30,45,.45)}
+.stick{position:sticky;top:var(--hh,0px);z-index:4;background:#fff;margin:0 -18px 12px;padding-bottom:10px;border-bottom:1px solid #e6e9ec}
+.stick .srow{position:static;margin:0;border-bottom:0;box-shadow:none!important}
+body.scrolled .stick{box-shadow:0 10px 12px -12px rgba(20,30,45,.45)}
+.utabs{display:flex;gap:3px;margin:0 18px;padding:3px;border-radius:10px;background:#eef0f3}
+.utab{flex:1;border:0;border-radius:8px;padding:8px 4px;background:none;font:600 13.5px var(--sans);color:#3d434a;cursor:pointer;-webkit-tap-highlight-color:transparent}
+.utab.on{background:var(--navy);color:#fff}
+.tabempty{margin:30px 0 10px;text-align:center;font:14px var(--sans);color:var(--gray)}
 .bk{display:inline-flex;align-items:center;gap:7px;flex:none;padding:8px 14px 8px 11px;border-radius:9px;background:#eaf0f7;border:1px solid #c3d2e3;color:var(--navy);font:600 15px var(--sans);text-decoration:none;white-space:nowrap}
 .bk:active{background:#dbe5f1}
 .okc{color:var(--green);font-weight:600}
@@ -226,9 +233,9 @@ body.arrive #tbRight{animation:stIn .5s ease-out both}
 <div id="busy"><div class="card"><div class="spin"></div><div class="bmsg">Working…</div></div></div>
 <div id="toast"></div>
 <div id="a2hs"><span>To add this app to your home screen, tap <b>Share</b> then <b>Add to Home Screen</b>.</span><button>OK</button></div>
-<script src="units.js?v=11"></script>
-<script src="sb.js?v=11"></script>
-<script src="pdf.js?v=11"></script>
-<script src="app.js?v=11"></script>
+<script src="units.js?v=12"></script>
+<script src="sb.js?v=12"></script>
+<script src="pdf.js?v=12"></script>
+<script src="app.js?v=12"></script>
 </body>
 </html>
