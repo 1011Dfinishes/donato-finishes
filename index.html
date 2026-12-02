@@ -142,7 +142,8 @@ html.lock,html.lock body{overflow:hidden}
 #zoom .zx{position:absolute;top:calc(env(safe-area-inset-top) + 12px);right:14px;width:42px;height:42px;border-radius:21px;border:0;background:rgba(255,255,255,.18);color:#fff;display:flex;align-items:center;justify-content:center;cursor:pointer}
 #zoom .zhint{position:absolute;left:50%;bottom:calc(env(safe-area-inset-bottom) + 26px);transform:translateX(-50%);background:rgba(255,255,255,.18);color:#fff;font:600 13.5px var(--sans);padding:8px 14px;border-radius:16px;white-space:nowrap;pointer-events:none;transition:opacity .4s}
 #zoom .zhint.off{opacity:0}
-.pv-wrap img{display:block;width:100%;max-height:62vh;object-fit:contain;background:#f2f2f2;border-radius:10px}
+.pv-wrap img{display:block;width:100%;max-height:min(62vh,calc(92vh - 210px));object-fit:contain;background:#f2f2f2;border-radius:10px}
+.pv-wrap.ed img{max-height:min(62vh,calc(92vh - 330px))}   /* room for Replace, Delete and Close without scrolling */
 .pv-cap{font:italic 17px var(--serif);text-align:center;margin-top:10px}
 .pv-meta{font:13px var(--sans);color:var(--gray);text-align:center;margin:4px 0 4px}
 #busy{position:fixed;inset:0;z-index:45;background:rgba(0,0,0,.28);display:none;align-items:center;justify-content:center}
@@ -247,9 +248,9 @@ body.arrive #tbRight{animation:stIn .5s ease-out both}
 <div id="busy"><div class="card"><div class="spin"></div><div class="bmsg">Working…</div></div></div>
 <div id="toast"></div>
 <div id="a2hs"><span>To add this app to your home screen, tap <b>Share</b> then <b>Add to Home Screen</b>.</span><button>OK</button></div>
-<script src="units.js?v=17"></script>
-<script src="sb.js?v=17"></script>
-<script src="pdf.js?v=17"></script>
-<script src="app.js?v=17"></script>
+<script src="units.js?v=18"></script>
+<script src="sb.js?v=18"></script>
+<script src="pdf.js?v=18"></script>
+<script src="app.js?v=18"></script>
 </body>
 </html>

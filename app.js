@@ -137,6 +137,12 @@ function openSheet(html, onMount) {
   return close;
 }
 
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape' || $('#zoom') || $('#busy.on')) return;
+  const dim = $('#sheetWrap.on .dim');
+  if (dim) dim.click();
+});
+
 function choose(title, options) {          // options: [{label, value, style}]
   return new Promise(res => {
     const close = openSheet('<div class="sh-title">' + esc(title) + '</div>' +
@@ -340,18 +346,19 @@ async function addPhoto(f, u, it) {
 // (Zooming the whole page is switched off, because iOS moves the header out of place when the page is zoomed.)
 const ZOOM_SVG = '<svg width="13" height="13" viewBox="0 0 13 13" aria-hidden="true"><circle cx="5.5" cy="5.5" r="4.2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M8.6 8.6 12 12M5.5 3.6v3.8M3.6 5.5h3.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
 const X_SVG = '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 3l10 10M13 3 3 13" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
-['gesturestart', 'gesturechange', 'gestureend'].forEach(t => document.addEventListener(t, e => e.preventDefault(), { passive: false }));
+if (navigator.maxTouchPoints > 0) ['gesturestart', 'gesturechange', 'gestureend'].forEach(t => document.addEventListener(t, e => e.preventDefault(), { passive: false }));
+const MOUSE = () => matchMedia('(hover: hover) and (pointer: fine)').matches;     // a computer with a mouse or trackpad
 
 function zoomPhoto(src) {
   if ($('#zoom')) return;
   const z = document.createElement('div');
   z.id = 'zoom';
-  z.innerHTML = '<img alt="" draggable="false"><button class="zx" aria-label="Close">' + X_SVG + '</button><div class="zhint">Pinch or double-tap to zoom</div>';
+  z.innerHTML = '<img alt="" draggable="false"><button class="zx" aria-label="Close">' + X_SVG + '</button><div class="zhint">' + (MOUSE() ? 'Scroll to zoom · drag to move · Esc to close' : 'Pinch or double-tap to zoom') + '</div>';
   document.body.appendChild(z);
   placeOverlay(z);
   const im = z.querySelector('img'), hint = z.querySelector('.zhint');
   let W = 1, H = 1, fw = 1, fh = 1, L = 0, T = 0, s = 1, tx = 0, ty = 0;
-  const show = anim => { im.classList.toggle('anim', !!anim); im.style.transform = 'translate(' + tx + 'px,' + ty + 'px) scale(' + s + ')'; };
+  const show = anim => { im.classList.toggle('anim', !!anim); im.style.transform = 'translate(' + tx + 'px,' + ty + 'px) scale(' + s + ')'; im.style.cursor = s > 1.01 ? 'grab' : 'zoom-in'; };
   // centred while smaller than the screen; once bigger, its edges can't be pulled inside the screen
   const lim = (t, size, view, off) => size <= view ? (view - size) / 2 - off : Math.min(-off, Math.max(view - size - off, t));
   const clamp = () => { s = Math.min(6, Math.max(1, s)); tx = lim(tx, fw * s, W, L); ty = lim(ty, fh * s, H, T); };
@@ -381,11 +388,11 @@ function zoomPhoto(src) {
   // fingers (or a mouse): two make a pinch, one drags; at normal size, dragging down closes
   const pts = new Map(), at = e => { const r = z.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
   const two = () => { const [a, b] = [...pts.values()]; return { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }; };
-  let pinch = null, pan = null, moved = false, drag = 0, lastTap = 0, lastXY = null;
+  let pinch = null, pan = null, moved = false, drag = 0, lastTap = 0, lastXY = null, onImg = false, g0 = 1;
   z.addEventListener('pointerdown', e => {
     if (e.target.closest('.zx')) return;
     try { z.setPointerCapture(e.pointerId); } catch (x) { /* fine */ }
-    pts.set(e.pointerId, at(e)); hint.classList.add('off');
+    pts.set(e.pointerId, at(e)); hint.classList.add('off'); if (pts.size === 1) onImg = e.target === im;
     if (pts.size === 2) { const g = two(); pinch = { d: g.d, s, px: (g.x - L - tx) / s, py: (g.y - T - ty) / s }; pan = null; moved = true; }
     else if (pts.size === 1) { const p = at(e); pan = { x: p.x, y: p.y, tx, ty }; moved = false; drag = 0; }
   });
@@ -400,8 +407,11 @@ function zoomPhoto(src) {
       const p = pts.get(e.pointerId), dx = p.x - pan.x, dy = p.y - pan.y;
       if (Math.abs(dx) + Math.abs(dy) > 8) moved = true;
       if (!moved) return;
-      if (s > 1.01) { tx = pan.tx + dx; ty = pan.ty + dy; show(); }
-      else { drag = Math.max(0, dy); im.classList.remove('anim'); im.style.transform = 'translate(' + tx + 'px,' + (ty + drag) + 'px) scale(1)'; z.style.background = 'rgba(0,0,0,' + (1 - Math.min(0.7, drag / 300)) + ')'; }
+      if (s > 1.01) {                                      // past an edge it only gives a little, then springs back on release
+        const rx = pan.tx + dx, ry = pan.ty + dy, cx = lim(rx, fw * s, W, L), cy = lim(ry, fh * s, H, T);
+        tx = cx + (rx - cx) * 0.25; ty = cy + (ry - cy) * 0.25; show();
+      }
+      else if (e.pointerType !== 'mouse') { drag = Math.max(0, dy); im.classList.remove('anim'); im.style.transform = 'translate(' + tx + 'px,' + (ty + drag) + 'px) scale(1)'; z.style.background = 'rgba(0,0,0,' + (1 - Math.min(0.7, drag / 300)) + ')'; }
     }
   });
   const up = e => {
@@ -416,6 +426,7 @@ function zoomPhoto(src) {
     if (drag > 110) { z.style.transition = 'opacity .2s, background .2s'; return close(); }
     if (drag) { drag = 0; z.style.background = ''; show(true); return; }
     if (moved) { clamp(); show(true); return; }
+    if (e.pointerType === 'mouse' && !onImg) return close();   // computer: clicking the black around the photo closes it
     const p = at(e), now = Date.now();                     // a tap: two quick taps zoom in there, or back out
     if (now - lastTap < 330 && Math.hypot(p.x - lastXY.x, p.y - lastXY.y) < 40) {
       if (s > 1.05) s = 1; else zoomAt(2.5, p.x, p.y);
@@ -423,6 +434,10 @@ function zoomPhoto(src) {
     } else { lastTap = now; lastXY = p; }
   };
   z.addEventListener('pointerup', up); z.addEventListener('pointercancel', up);
+  // Safari on a Mac sends a trackpad pinch as gesture events (on a phone the fingers above already handle it)
+  z.addEventListener('gesturestart', e => { e.preventDefault(); g0 = s; });
+  z.addEventListener('gesturechange', e => { e.preventDefault(); if (pts.size) return; const p = at(e); zoomAt(g0 * e.scale, p.x, p.y); clamp(); show(); });
+  z.addEventListener('gestureend', e => e.preventDefault());
   z.addEventListener('wheel', e => {                       // computer: scroll wheel or trackpad pinch
     e.preventDefault(); hint.classList.add('off');
     const p = at(e); zoomAt(s * Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0025)), p.x, p.y); clamp(); show();
@@ -431,7 +446,7 @@ function zoomPhoto(src) {
 
 function viewPhoto(f, u, it, row) {
   const when = row.taken_at ? 'taken ' + fmtStamp(new Date(row.taken_at)) : 'from your PDF';
-  openSheet('<div class="pv-wrap"><img src="' + sb.publicUrl(row.path) + '" alt=""><span class="zchip">' + ZOOM_SVG + 'Tap to zoom</span></div>' +
+  openSheet('<div class="pv-wrap' + (S.editor ? ' ed' : '') + '"><img src="' + sb.publicUrl(row.path) + '" alt=""><span class="zchip">' + ZOOM_SVG + (MOUSE() ? 'Click to zoom' : 'Tap to zoom') + '</span></div>' +
     '<div class="pv-cap">' + esc(it.caption) + '</div><div class="pv-meta">Floor ' + f + ', Unit ' + u + ' · ' + esc(when) + '</div>' +
     (S.editor ? '<button class="sh-btn" id="rep">Replace photo</button><button class="sh-btn danger" id="del">Delete photo</button>' : '') +
     '<button class="sh-btn cancel" id="cls">Close</button>', (el, close) => {
