@@ -144,10 +144,7 @@ class PdfDoc {
     let x = 'xref\n0 ' + (n + 1) + '\n0000000000 65535 f \n';
     for (let i = 1; i <= n; i++) x += String(offsets[i]).padStart(10, '0') + ' 00000 n \n';
     put(x + 'trailer\n<< /Size ' + (n + 1) + ' /Root ' + catalog + ' 0 R /Info ' + info + ' 0 R >>\nstartxref\n' + xref + '\n%%EOF\n');
-    const out = new Uint8Array(pos);
-    let off = 0;
-    for (const c of chunks) { out.set(c, off); off += c.length; }
-    return out;
+    return new Blob(chunks, { type: 'application/pdf' });     // no second copy of a big file in memory
   }
 }
 

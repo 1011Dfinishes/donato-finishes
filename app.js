@@ -140,7 +140,7 @@ function openSheet(html, onMount) {
 function choose(title, options) {          // options: [{label, value, style}]
   return new Promise(res => {
     const close = openSheet('<div class="sh-title">' + esc(title) + '</div>' +
-      options.map((o, i) => '<button class="sh-btn ' + (o.style || '') + '" data-i="' + i + '">' + esc(o.label) + '</button>').join('') +
+      options.map((o, i) => '<button class="sh-btn ' + (o.style || '') + '" data-i="' + i + '">' + esc(o.label) + (o.sub ? '<span class="sh-sub">' + esc(o.sub) + '</span>' : '') + '</button>').join('') +
       '<button class="sh-btn cancel" data-i="-1">Cancel</button>', (el, done) => {
       el.querySelectorAll('button').forEach(b => b.onclick = () => { done(); const i = +b.dataset.i; res(i < 0 ? null : options[i].value); });
     });
@@ -629,13 +629,32 @@ async function saveSignatures(f, u) {
 }
 
 // ---------------------------------------------------------------- PDF export
+// Photos download several at a time, and the copies already on the server go into the PDF as they are.
+// (Before, each photo was downloaded, opened and saved again one by one, which made a floor take minutes.)
+const EMAIL_MAX = 19.5e6;                          // "under 20 MB", with room to spare however it is counted
+const fmtMB = n => (n / 1e6).toFixed(1) + ' MB';
+const wait = ms => new Promise(r => setTimeout(r, ms));
+
+const FETCH_GAPS = [600, 1200, 2500, 4000, 6000, 8000];   // about 20 seconds of tries, enough to ride out a signal drop
 async function fetchBytes(url) {
-  const r = await fetch(url, { cache: 'force-cache' });
-  if (!r.ok) throw new Error('download failed');
-  return r.blob();
+  for (let a = 0; ; a++) {
+    let r = null;
+    try { r = await fetch(url, { cache: 'force-cache' }); } catch (e) { /* no signal */ }
+    if (r && r.ok) { try { return await r.blob(); } catch (e) { /* cut off halfway: try again */ } }
+    else if (r && (r.status === 400 || r.status === 404)) { const e = new Error('missing'); e.missing = true; throw e; }
+    if (a >= FETCH_GAPS.length) throw new Error('download failed');
+    await wait(FETCH_GAPS[a]);
+  }
 }
 
-async function asJpeg(blob, maxW, maxH, white) {
+async function pool(list, n, fn) {                 // run fn over list, n at a time; stop at the first error
+  let next = 0, err = null;
+  const run = async () => { while (!err && next < list.length) { const i = next++; try { await fn(list[i], i); } catch (e) { err = err || e; } } };
+  await Promise.all(Array.from({ length: Math.min(n, list.length) }, run));
+  if (err) throw err;
+}
+
+async function asJpeg(blob, maxW, maxH, white, q = 0.82) {
   const { img, done } = await loadImage(blob);
   const s = Math.min(1, maxW / img.naturalWidth, maxH / img.naturalHeight);
   const c = document.createElement('canvas');
@@ -644,71 +663,139 @@ async function asJpeg(blob, maxW, maxH, white) {
   if (white) { x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); }
   x.drawImage(img, 0, 0, c.width, c.height);
   done();
-  const b = await toBlob(c, 'image/jpeg', 0.82);
+  const b = await toBlob(c, 'image/jpeg', q);
   return { jpeg: new Uint8Array(await b.arrayBuffer()), w: c.width, h: c.height };
 }
 
-async function photoJpeg(row) {
-  let blob;
-  try { blob = await fetchBytes(sb.publicUrl(medOf(row.path))); } catch (e) { blob = await fetchBytes(sb.publicUrl(row.path)); }
-  return asJpeg(blob, 720, 960, false);
+// A JPEG can go into the PDF untouched when it is plain colour or grey, not too big, and has no Exif block
+// (Exif can say "turn this photo", which a phone obeys and a PDF does not). Our own copies never have one.
+function plainJpeg(bytes, maxSide) {
+  try {
+    const info = jpegInfo(bytes);
+    if ((info.comps !== 3 && info.comps !== 1) || Math.max(info.w, info.h) > maxSide) return false;
+    for (let i = 2; i + 8 < bytes.length && bytes[i] === 0xFF;) {
+      const m = bytes[i + 1];
+      if (m === 0xDA) break;
+      if (m === 0xE1 && bytes[i + 4] === 0x45 && bytes[i + 5] === 0x78 && bytes[i + 6] === 0x69 && bytes[i + 7] === 0x66) return false;
+      i += 2 + ((bytes[i + 2] << 8) | bytes[i + 3]);
+    }
+    return true;
+  } catch (e) { return false; }
 }
 
-async function unitData(f, u, progress) {
-  const items = itemsFor(f, u), photos = [];
-  for (let i = 0; i < items.length; i++) {
-    const row = S.photos[pkey(f, u, items[i].key)];
-    photos.push(row ? await photoJpeg(row) : null);
-    if (progress) progress();
+// small: the 360×480 preview (email size); otherwise the 720×960 copy. Older photos may only have the original.
+async function photoJpeg(row, small) {
+  const W = small ? 360 : 720, H = small ? 480 : 960;
+  for (const path of small ? [thumbOf(row.path), medOf(row.path), row.path] : [medOf(row.path), row.path]) {
+    let blob;
+    try { blob = await fetchBytes(sb.publicUrl(path)); } catch (e) { if (e.missing) continue; throw e; }
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    if (plainJpeg(bytes, path === row.path ? H * 1.7 : 2000)) return { jpeg: bytes };
+    return asJpeg(blob, W, H, false);
   }
-  const sigs = {};
-  for (const role of ['donato', 'ccm']) {
-    const s = S.sigs[pkey(f, u, role)];
-    if (!s) continue;
-    const j = await asJpeg(await fetchBytes(sb.publicUrl(s.path)), 1200, 400, true);
-    sigs[role] = { name: s.print_name, date: fmtISODay(s.signed_on), jpeg: j.jpeg, w: j.w, h: j.h };
-  }
-  return { unit: u, label: 'FLOOR ' + f + ' \u00b7 UNIT ' + u, items, photos, sigs };
+  return null;                                     // no file on the server at all: the box stays empty
 }
 
-function pdfReady(title, name, bytes) {
-  const file = new File([bytes], name, { type: 'application/pdf' });
-  const url = URL.createObjectURL(file);
-  openSheet('<div class="sh-title">' + esc(title) + ' is ready</div>' +
-    (navigator.canShare && navigator.canShare({ files: [file] }) ? '<button class="sh-btn strong" id="shr">Share or save</button>' : '') +
-    '<a class="sh-btn" href="' + url + '" download="' + esc(name) + '" target="_blank" rel="noopener">Open PDF</a>' +
-    '<button class="sh-btn cancel" id="cls">Close</button>', (el, close) => {
-    $('#cls', el).onclick = () => { close(); setTimeout(() => URL.revokeObjectURL(url), 60000); };
-    const b = $('#shr', el);
-    if (b) b.onclick = async () => { try { await navigator.share({ files: [file], title: name }); } catch (e) { /* cancelled */ } };
+// everything the PDF needs for these units, downloaded 6 at a time
+async function gatherUnits(f, units, small, progress) {
+  const jobs = [];
+  const data = units.map(u => {
+    const items = itemsFor(f, u);
+    const d = { unit: u, label: 'FLOOR ' + f + ' · UNIT ' + u, items, photos: items.map(() => null), sigs: {} };
+    items.forEach((it, i) => {
+      const row = S.photos[pkey(f, u, it.key)];
+      if (row) jobs.push(async () => { d.photos[i] = await photoJpeg(row, small); });
+    });
+    for (const role of ['donato', 'ccm']) {
+      const s = S.sigs[pkey(f, u, role)];
+      if (s) jobs.push(async () => {
+        const j = await asJpeg(await fetchBytes(sb.publicUrl(s.path)), 1200, 400, true);
+        d.sigs[role] = { name: s.print_name, date: fmtISODay(s.signed_on), jpeg: j.jpeg, w: j.w, h: j.h };
+      });
+    }
+    return d;
+  });
+  let k = 0;
+  await pool(jobs, 6, async job => { await job(); progress(++k, jobs.length); });
+  return data;
+}
+
+// the compressor: if an email-size PDF still comes out over 20 MB, every photo is saved smaller, step by step
+const SHRINK = [[360, 480, 0.6], [330, 440, 0.5], [285, 380, 0.45], [240, 320, 0.4]];
+async function shrinkPhotos(data, level, progress) {
+  const [W, H, q] = SHRINK[level], list = [];
+  data.forEach(d => d.photos.forEach((ph, i) => { if (ph) list.push([d, i]); }));
+  let k = 0;
+  await pool(list, 3, async ([d, i]) => {
+    const src = d.photos[i].src || d.photos[i].jpeg;
+    const j = await asJpeg(new Blob([src], { type: 'image/jpeg' }), W, H, false, q);
+    d.photos[i] = { jpeg: j.jpeg, src };
+    progress(++k, list.length);
   });
 }
 
-async function exportUnit(f, u) {
+async function makeSmallEnough(data, build) {
+  let pdf = await build();
+  for (let lv = 0; pdf.size > EMAIL_MAX && lv < SHRINK.length; lv++) {
+    await shrinkPhotos(data, lv, (k, n) => busy('Making it smaller… ' + Math.round(k / n * 100) + '%'));
+    busy('Putting the PDF together…'); await wait(30);
+    pdf = await build();
+  }
+  return pdf;
+}
+
+const letterheadBytes = async () => new Uint8Array(await (await fetchBytes('letterhead.jpg')).arrayBuffer());
+
+function pdfReady(title, name, pdf, smaller) {
+  const file = new File([pdf], name, { type: 'application/pdf' });
+  const url = URL.createObjectURL(file), fits = file.size <= EMAIL_MAX;
+  openSheet('<div class="sh-title">' + esc(title) + ' is ready</div>' +
+    '<div class="sh-size' + (fits ? ' fits' : '') + '">' + fmtMB(file.size) + (fits ? ' · small enough to email' : ' · too big for most email') + '</div>' +
+    (navigator.canShare && navigator.canShare({ files: [file] }) ? '<button class="sh-btn strong" id="shr">Share or save</button>' : '') +
+    '<a class="sh-btn" href="' + url + '" download="' + esc(name) + '" target="_blank" rel="noopener">Open PDF</a>' +
+    (!fits && smaller ? '<button class="sh-btn" id="smaller">Make it under 20 MB</button>' : '') +
+    '<button class="sh-btn cancel" id="cls">Close</button>', (el, close) => {
+    const bye = () => { close(); setTimeout(() => URL.revokeObjectURL(url), 60000); };
+    $('#cls', el).onclick = bye;
+    const b = $('#shr', el);
+    if (b) b.onclick = async () => { try { await navigator.share({ files: [file], title: name }); } catch (e) { /* cancelled */ } };
+    const sm = $('#smaller', el);
+    if (sm) sm.onclick = () => { bye(); smaller(); };
+  });
+}
+
+async function exportUnit(f, u, small) {
   try {
-    busy('Building PDF…');
-    const lh = new Uint8Array(await (await fetchBytes('letterhead.jpg')).arrayBuffer());
-    const n = itemsFor(f, u).length; let k = 0;
-    const data = await unitData(f, u, () => busy('Building PDF… ' + (++k) + ' of ' + n));
-    const bytes = buildUnitPdf(data, lh, 'Plumbing Finishes - Floor ' + f + ', Unit ' + u);
+    busy('Getting photos…');
+    const lh = await letterheadBytes();
+    const data = await gatherUnits(f, [u], !!small, (k, n) => busy('Getting photos… ' + k + ' of ' + n));
+    busy('Putting the PDF together…'); await wait(30);
+    const build = async () => buildUnitPdf({ ...data[0] }, lh, 'Plumbing Finishes - Floor ' + f + ', Unit ' + u);
+    const pdf = small ? await makeSmallEnough(data, build) : await build();
     busy(false);
-    pdfReady('Floor ' + f + ', Unit ' + u + ' PDF', 'Floor ' + f + ' Unit ' + u + ' - Plumbing Finishes.pdf', bytes);
+    pdfReady('Floor ' + f + ', Unit ' + u + ' PDF', 'Floor ' + f + ' Unit ' + u + ' - Plumbing Finishes.pdf', pdf, small ? null : () => exportUnit(f, u, true));
   } catch (e) {
     busy(false);
     toast('Couldn’t build the PDF. Check your signal and try again.', 4200);
   }
 }
 
-async function exportFloor(f) {
+async function exportFloor(f, mode) {
+  mode = mode || await choose('Floor ' + f + ' PDF', [
+    { label: 'Email size', sub: 'Under 20 MB · quicker', value: 'small', style: 'strong' },
+    { label: 'Full quality', sub: 'Sharpest photos · large file', value: 'full' }]);
+  if (!mode) return;
+  const small = mode === 'small';
   try {
-    busy('Building PDF…');
-    const lh = new Uint8Array(await (await fetchBytes('letterhead.jpg')).arrayBuffer());
-    const total = floorStats(f).total; let k = 0;
-    const units = unitNums(f).map(u => ({ unit: u, items: itemsFor(f, u) }));
-    const bytes = await buildFloorPdf({ floor: f, project: S.project.project_location || '', units }, lh,
-      'Plumbing Finishes - Floor ' + f, i => unitData(f, units[i].unit, () => busy('Building PDF… photo ' + (++k) + ' of ' + total)));
+    busy('Getting photos…');
+    const lh = await letterheadBytes();
+    const data = await gatherUnits(f, unitNums(f), small, (k, n) => busy('Getting photos… ' + k + ' of ' + n));
+    busy('Putting the PDF together…'); await wait(30);
+    const build = () => buildFloorPdf({ floor: f, project: S.project.project_location || '', units: data.map(d => ({ unit: d.unit, items: d.items })) }, lh,
+      'Plumbing Finishes - Floor ' + f, i => ({ ...data[i] }));
+    const pdf = small ? await makeSmallEnough(data, build) : await build();
     busy(false);
-    pdfReady('Floor ' + f + ' PDF', 'Floor ' + f + ' - Plumbing Finishes.pdf', bytes);
+    pdfReady('Floor ' + f + ' PDF', 'Floor ' + f + ' - Plumbing Finishes' + (small ? ' (email size)' : '') + '.pdf', pdf, small ? null : () => exportFloor(f, 'small'));
   } catch (e) {
     busy(false);
     toast('Couldn’t build the PDF. Check your signal and try again.', 4200);
