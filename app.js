@@ -15,6 +15,30 @@ const ALL_FLOORS = Array.from({ length: 21 }, (_, i) => i + 1);          // ever
 
 const sb = new Supa(SB_URL, SB_KEY);
 
+// A photo that fails to load (weak signal, or the phone just woke the app up) tries again by itself,
+// instead of leaving an empty box.
+// A tile shows the small preview (data-t) and falls back to the full photo (data-full) at once, since a few
+// older photos have no preview; after that it keeps trying, mostly the preview, with growing gaps.
+const isPhoto = im => im instanceof HTMLImageElement && im.src.includes('/storage/v1/object/');
+const RETRY_GAPS = [0, 1000, 2000, 4000, 8000, 15000, 25000, 40000];
+function retryImg(im, now) {
+  const n = +(im.dataset.retry || 0);
+  if (n >= RETRY_GAPS.length) return;
+  im.dataset.retry = n + 1;
+  const { t, full } = im.dataset, tile = !!(t && full);
+  const next = tile ? (n % 3 ? t : full) : im.src.split('?')[0];   // mostly the small preview: it is 7× lighter
+  const gap = now ? 0 : tile ? RETRY_GAPS[n] : (RETRY_GAPS[n + 1] || 40000);
+  setTimeout(() => {
+    if (!im.isConnected || (im.complete && im.naturalWidth)) return;
+    im.src = n ? next + '?r=' + n : next;
+  }, gap);
+}
+document.addEventListener('error', e => { if (isPhoto(e.target)) retryImg(e.target); }, true);
+// after the app wakes up or the signal comes back: try every empty photo again straight away
+function reloadBroken() {
+  document.querySelectorAll('img').forEach(im => { if (isPhoto(im) && im.complete && !im.naturalWidth) { im.dataset.retry = 1; retryImg(im, true); } });
+}
+
 // the back button row sticks just under the header, so it can be reached without scrolling up
 (() => {
   const hdr = document.querySelector('header');
@@ -269,7 +293,7 @@ function renderUnit(f, u) {
     const k = pkey(f, u, it.key), row = S.photos[k], pend = S.pending[k];
     let inner;
     if (pend) inner = '<img src="' + pend.url + '" alt=""><span class="badge wait">' + (pend.state === 'queued' ? 'Waiting for signal' : 'Uploading…') + '</span>';
-    else if (row) inner = '<img src="' + sb.publicUrl(thumbOf(row.path)) + '" alt="" loading="lazy" onerror="this.onerror=null;this.src=\'' + sb.publicUrl(row.path) + '\'"><span class="chk">' + CHK + '</span>';
+    else if (row) { const t = sb.publicUrl(thumbOf(row.path)); inner = '<img src="' + t + '" data-t="' + t + '" data-full="' + sb.publicUrl(row.path) + '" alt="" loading="lazy"><span class="chk">' + CHK + '</span>'; }
     else inner = S.editor ? '<span class="em">' + CAM_SVG + '<span>Tap to add photo</span></span>' : '<span class="em vw">No photo yet</span>';
     return '<div class="tl" data-i="' + i + '"><div class="ph">' + inner + '</div><div class="tc">' + esc(it.caption) + '</div></div>';
   }).join('') + '</div>';
@@ -808,8 +832,11 @@ async function start() {
   try { (await Queue.all()).forEach(r => setPending(r, 'queued')); render(); } catch (e) { /* no storage */ }
   flushQueue();
   setInterval(() => { flushQueue(); if (!S.live) loadAll(); }, 30000);
-  window.addEventListener('online', flushQueue);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) { loadAll(); flushQueue(); } });
+  window.addEventListener('online', () => { flushQueue(); reloadBroken(); });
+  // back in the app: draw the page again right away (iPhone can drop pictures while the app is in the background), then refresh
+  const wake = () => { if (S.loaded) render(); reloadBroken(); loadAll(); flushQueue(); };
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) wake(); });
+  window.addEventListener('pageshow', e => { if (e.persisted) wake(); });
   const standalone = window.navigator.standalone || matchMedia('(display-mode: standalone)').matches;
   let dismissed = false;
   try { dismissed = localStorage.getItem('df_a2hs') === '1'; } catch (e) { /* ignore */ }

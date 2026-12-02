@@ -1,6 +1,6 @@
 // App files: network first (so updates show up), cached copy when offline.
 // Photos: cached after the first view (each photo has its own file name, so they never change).
-const SHELL = 'df-shell-v11', PHOTOS = 'df-photos-v1';
+const SHELL = 'df-shell-v12', PHOTOS = 'df-photos-v2';
 const FILES = ['./', 'index.html', 'app.js', 'sb.js', 'pdf.js', 'units.js', 'letterhead.png', 'letterhead.jpg', 'icon-180.png', 'icon-192.png', 'manifest.webmanifest'];
 
 self.addEventListener('install', e => {
@@ -17,13 +17,17 @@ self.addEventListener('fetch', e => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.pathname.includes('/storage/v1/object/public/')) {
+    // Small photos (thumbnails) are kept on the phone, so a page of boxes still shows when the signal is weak.
+    // The address is looked up without the retry number the app adds when a photo has to load again.
+    const key = url.origin + url.pathname;
+    if (!url.pathname.endsWith('_t.jpg')) { e.respondWith(fetch(req).catch(() => caches.match(key))); return; }
     e.respondWith(caches.open(PHOTOS).then(async c => {
-      const hit = await c.match(req);
+      const hit = await c.match(key);
       if (hit) return hit;
-      const res = await fetch(req);
-      if (res.ok) c.put(req, res.clone());
+      const res = await fetch(key, { mode: 'cors' });
+      if (res.ok && (res.headers.get('content-type') || '').startsWith('image/')) c.put(key, res.clone());
       return res;
-    }));
+    }).catch(() => fetch(req)));
     return;
   }
   if (url.origin !== self.location.origin) return;
