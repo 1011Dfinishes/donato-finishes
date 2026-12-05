@@ -47,7 +47,7 @@ function reloadBroken() {
   window.addEventListener('resize', setH); setH();
   window.addEventListener('scroll', () => document.body.classList.toggle('scrolled', window.scrollY > 6), { passive: true });
 })();
-const S = { photos: {}, sigs: {}, project: { project_location: '' }, editor: false, loaded: false, live: false, pending: {}, unitTab: 'all' };
+const S = { photos: {}, sigs: {}, photoIds: {}, sigIds: {}, fp: '', project: { project_location: '' }, editor: false, loaded: false, live: false, pending: {}, unitTab: 'all' };
 const $ = (s, r = document) => r.querySelector(s);
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const pkey = (f, u, k) => f + '|' + u + '|' + k;
@@ -175,16 +175,21 @@ async function selectAll(table, query, order) {
 
 async function loadAll() {
   try {
-    const [photos, sigs, proj] = await Promise.all([
-      selectAll('photos', 'select=floor,unit,item_key,caption,path,taken_at,created_at', 'floor,unit,item_key'),
-      selectAll('signatures', 'select=floor,unit,role,print_name,signed_on,path,created_at', 'floor,unit,role'),
-      sb.select('project', 'select=project_location&id=eq.1')
+    const [photos, sigs, proj, ver] = await Promise.all([
+      selectAll('photos', 'select=id,floor,unit,item_key,caption,path,taken_at,created_at', 'floor,unit,item_key'),
+      selectAll('signatures', 'select=id,floor,unit,role,print_name,signed_on,path,created_at', 'floor,unit,role'),
+      sb.select('project', 'select=project_location&id=eq.1'),
+      sb.rpc('data_version').catch(() => null)                 // fingerprint of what we just got, for the weak-signal check
     ]);
-    S.photos = {}; photos.forEach(p => { S.photos[pkey(p.floor, p.unit, p.item_key)] = p; });
-    S.sigs = {}; sigs.forEach(s => { S.sigs[pkey(s.floor, s.unit, s.role)] = s; });
+    S.ver = ver;
+    S.photos = {}; S.photoIds = {}; photos.forEach(putPhoto);
+    S.sigs = {}; S.sigIds = {}; sigs.forEach(putSig);
     if (proj && proj[0]) S.project = proj[0];
-    S.loaded = true;
-    render();
+    // nothing new since last time: leave the screen alone (redrawing it costs battery)
+    const fp = photos.map(p => p.id + p.path).join() + '|' + sigs.map(x => x.id + x.path + x.print_name).join() + '|' + S.project.project_location;
+    const same = S.loaded && fp === S.fp;
+    S.fp = fp; S.loaded = true;
+    if (!same) render();
   } catch (e) {
     if (!S.loaded) $('#view').innerHTML = '<div class="empty">Can’t reach the server right now.<br>Check your signal and pull down to refresh.</div>';
   }
@@ -192,6 +197,37 @@ async function loadAll() {
 
 let reloadTimer;
 function scheduleReload() { clearTimeout(reloadTimer); reloadTimer = setTimeout(loadAll, 400); }
+
+function putPhoto(p) { const k = pkey(p.floor, p.unit, p.item_key); S.photos[k] = p; if (p.id) S.photoIds[p.id] = k; }
+function putSig(x) { const k = pkey(x.floor, x.unit, x.role); S.sigs[k] = x; if (x.id) S.sigIds[x.id] = k; }
+
+// Someone else added, replaced or deleted a photo or signature. The message carries the row itself, so update just
+// that box and redraw only if it's on screen. (It used to download all 1,300+ photo rows and redraw every time.)
+let redrawTimer;
+function redrawIf(f, u) {
+  const r = route();
+  if (r.view !== 'home' && f != null && !(r.floor === f && (r.view === 'floor' || r.unit === u))) return;
+  clearTimeout(redrawTimer); redrawTimer = setTimeout(render, 250);
+}
+function applyChange(table, d) {
+  if (!S.loaded) return;
+  const type = d.type || d.eventType, rec = d.record || {}, old = d.old_record || {};
+  if (table === 'project') { if (rec.project_location != null) S.project = { project_location: rec.project_location }; return redrawIf(null, null); }
+  const photos = table === 'photos', map = photos ? S.photos : S.sigs, ids = photos ? S.photoIds : S.sigIds;
+  if (type === 'DELETE') {
+    const k = ids[old.id];
+    if (!k) return scheduleReload();                       // can't tell which box it was: fetch the list once
+    if (map[k] && map[k].id === old.id) delete map[k];
+    delete ids[old.id];
+    const [f, u] = k.split('|');
+    return redrawIf(+f, +u);
+  }
+  if (rec.id == null || rec.floor == null) return scheduleReload();
+  const prev = ids[rec.id];
+  if (prev && map[prev] && map[prev].id === rec.id && prev !== pkey(rec.floor, rec.unit, photos ? rec.item_key : rec.role)) delete map[prev];
+  (photos ? putPhoto : putSig)(rec);
+  redrawIf(rec.floor, rec.unit);
+}
 
 async function checkEditor() {
   if (!sb.session) { S.editor = false; return; }
@@ -595,7 +631,7 @@ async function uploadRec(rec) {
   await sb.upload(base + '_t.jpg', rec.thumb, 'image/jpeg');
   const old = S.photos[rec.id];
   const rows = await sb.upsert('photos', [{ floor: rec.floor, unit: rec.unit, item_key: rec.key, caption: rec.caption, path: base + '.jpg', taken_at: rec.taken }], 'floor,unit,item_key');
-  if (rows && rows[0]) S.photos[rec.id] = rows[0];
+  if (rows && rows[0]) putPhoto(rows[0]);
   await Queue.del(rec.id).catch(() => {});
   if (old && old.path !== base + '.jpg') sb.removeFiles(sizesOf(old.path)).catch(() => {});
 }
@@ -913,7 +949,7 @@ async function exportFloor(f, mode) {
 }
 
 // ---------------------------------------------------------------- start screen
-const live = new Live(sb, ['photos', 'signatures', 'project'], () => scheduleReload(), up => { S.live = up; if (route().view === 'home') { const l = $('.live'); if (l) { l.classList.toggle('up', up); l.lastChild.textContent = up ? 'Live' : 'Connecting'; } } });
+const live = new Live(sb, ['photos', 'signatures', 'project'], (table, d) => applyChange(table, d), up => { S.live = up; if (route().view === 'home') { const l = $('.live'); if (l) { l.classList.toggle('up', up); l.lastChild.textContent = up ? 'Live' : 'Connecting'; } } });
 const EASE = 'cubic-bezier(.65,0,.35,1)';
 const reduceMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 const box = el => el.getBoundingClientRect();
@@ -1028,11 +1064,23 @@ async function start() {
   live.start();
   try { (await Queue.all()).forEach(r => setPending(r, 'queued')); render(); } catch (e) { /* no storage */ }
   flushQueue();
-  setInterval(() => { flushQueue(); if (!S.live) loadAll(); }, 30000);
+  // Battery: nothing runs while the app is in the background (the live link is closed and reopened on return).
+  // While it's open and the live link is down (weak signal), ask once a minute whether anything changed - a reply
+  // of a few bytes - and download the list only when it did. It used to download everything every 30 seconds.
+  let tick = 0;
+  const checkForChanges = async () => {
+    try { if (await sb.rpc('data_version') !== S.ver) loadAll(); }
+    catch (e) { if (e.status === 404) loadAll(); }       // check not on the server: fall back to the plain reload
+  };
+  setInterval(() => {
+    if (document.hidden) return;
+    flushQueue();
+    if (!S.live && ++tick % 2 === 0) checkForChanges();
+  }, 30000);
   window.addEventListener('online', () => { flushQueue(); reloadBroken(); });
   // back in the app: draw the page again right away (iPhone can drop pictures while the app is in the background), then refresh
-  const wake = () => { if (S.loaded) render(); reloadBroken(); loadAll(); flushQueue(); };
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) wake(); });
+  const wake = () => { if (S.loaded) render(); reloadBroken(); loadAll(); flushQueue(); live.start(); };
+  document.addEventListener('visibilitychange', () => { if (document.hidden) live.stop(); else wake(); });
   window.addEventListener('pageshow', e => { if (e.persisted) wake(); });
   const standalone = window.navigator.standalone || matchMedia('(display-mode: standalone)').matches;
   let dismissed = false;

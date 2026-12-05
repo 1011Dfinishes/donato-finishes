@@ -149,11 +149,18 @@ class Live {
     this.ws = null; this.ref = 0; this.hb = null; this.wait = 1000; this.up = false; this.stopped = false;
   }
 
-  start() { this.stopped = false; this.open(); }
+  start() {                                               // safe to call again: does nothing if already connected
+    if (!this.stopped && this.ws && this.ws.readyState <= 1) return;
+    this.stopped = false; this.wait = 1000; clearTimeout(this.rt); this.open();
+  }
 
-  stop() { this.stopped = true; clearInterval(this.hb); if (this.ws) this.ws.close(); }
+  stop() {                                                // fully quiet: no socket, no heartbeat, no reconnect timer
+    this.stopped = true; clearInterval(this.hb); clearTimeout(this.rt);
+    if (this.ws) { this.ws.onclose = this.ws.onmessage = null; try { this.ws.close(); } catch (e) { /* already closed */ } this.ws = null; }
+    this.status(false);
+  }
 
-  restart() { if (this.ws) { this.ws.onclose = null; this.ws.close(); } clearInterval(this.hb); this.open(); }
+  restart() { this.stop(); this.stopped = false; this.wait = 1000; this.open(); }
 
   send(topic, event, payload) {
     if (!this.ws || this.ws.readyState !== 1) return;
@@ -196,7 +203,8 @@ class Live {
 
   retry() {
     if (this.stopped) return;
-    setTimeout(() => this.open(), this.wait);
+    clearTimeout(this.rt);
+    this.rt = setTimeout(() => this.open(), this.wait);
     this.wait = Math.min(30000, this.wait * 2);
   }
 }
